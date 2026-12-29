@@ -1,0 +1,31 @@
+# Prometheus PULLS metrics from each service's /actuator/prometheus every 15 seconds.
+global:
+  scrape_interval: 15s
+  # Ask for the classic text format. Prometheus 3 prefers a newer format that
+  # Spring Boot's /actuator/prometheus doesn't offer, which gave HTTP 406.
+  scrape_protocols: [PrometheusText0.0.4]
+
+scrape_configs:
+  # Apps running in IntelliJ on your laptop (host.docker.internal = your laptop from inside Docker)
+  - job_name: user-service-local
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ["host.docker.internal:8081"]
+        labels: { service: user-service }
+  - job_name: api-gateway-local
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ["host.docker.internal:8080"]
+        labels: { service: api-gateway }
+
+  # Apps running as containers (docker compose --profile apps)
+  - job_name: user-service-container
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ["user-service:8081"]
+        labels: { service: user-service }
+  - job_name: api-gateway-container
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ["api-gateway:8080"]
+        labels: { service: api-gateway }

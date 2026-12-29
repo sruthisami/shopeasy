@@ -1,0 +1,104 @@
+server:
+  port: 8081                      # user-service port (API Gateway uses 8080)
+
+spring:
+  application:
+    name: user-service
+  datasource:
+    # ${NAME:default} = use the environment variable if set (Docker), otherwise the local default
+    url: ${DB_URL:jdbc:mysql://localhost:3306/users_db}
+    username: ${DB_USER:root}
+    password: ${DB_PASSWORD:root}
+  jpa:
+    hibernate:
+      ddl-auto: validate          # Flyway creates tables; Hibernate only checks them
+    open-in-view: false
+    show-sql: true
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: 6379
+  servlet:
+    multipart:
+      max-file-size: 2MB          # profile photo limit (checked again in ProfilePhotoService)
+      max-request-size: 3MB
+  cache:
+    type: redis
+    redis:
+      time-to-live: 10m           # cached profiles expire after 10 minutes
+  kafka:
+    bootstrap-servers: ${KAFKA_SERVERS:localhost:9094}
+    producer:
+      properties:
+        max.block.ms: 3000        # don't hang a request for long if Kafka is down
+        request.timeout.ms: 5000
+        delivery.timeout.ms: 10000
+    consumer:
+      group-id: user-audit
+      auto-offset-reset: earliest
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus
+  endpoint:
+    health:
+      show-details: always        # /actuator/health shows db + redis status
+  metrics:
+    tags:
+      application: ${spring.application.name}   # label on every metric (used by Grafana)
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true              # enables p95 latency in Grafana
+  tracing:
+    sampling:
+      probability: 1.0            # trace every request (dev); lower it in production
+  opentelemetry:
+    tracing:
+      export:
+        otlp:
+          endpoint: ${OTLP_TRACES_URL:http://localhost:4318/v1/traces}   # Jaeger
+  otlp:
+    tracing:
+      endpoint: ${OTLP_TRACES_URL:http://localhost:4318/v1/traces}
+    metrics:
+      export:
+        enabled: false            # metrics go to Prometheus (pull), not OTLP
+
+app:
+  jwt:
+    # Dev-only secret (min 32 characters). In Docker/prod it comes from the JWT_SECRET env variable.
+    secret: ${JWT_SECRET:shopeasy-dev-secret-change-me-0123456789}
+    access-token-minutes: 15
+    refresh-token-days: 7         # refresh tokens: stay logged in for a week without long-lived JWTs
+  kafka:
+    topic: user-events
+  notifications:
+    topic: notifications          # read by the future notification-service (emails/SMS)
+    # DEV ONLY: also print verification / reset codes in the console so you can test without email.
+    # Set LOG_DEV_CODES=false in any real environment.
+    log-codes: ${LOG_DEV_CODES:true}
+  privacy:
+    policy-version: "2026-12"     # stored with each user's consent at registration
+  admin:
+    # First admin account, created at startup only when both are set (docker-compose sets dev values)
+    email: ${ADMIN_EMAIL:}
+    password: ${ADMIN_PASSWORD:}
+
+logging:
+  pattern:
+    # Console: readable text. [traceId,requestId] link one request across all lines
+    console: "%d{HH:mm:ss.SSS} %-5level [%X{traceId},%X{requestId}] %logger{36} - %msg%n"
+  file:
+    name: ${LOG_FILE:logs/user-service.log}
+  structured:
+    format:
+      file: ecs                   # file lines are JSON (Elastic Common Schema) -> Logstash -> Elasticsearch
+  level:
+    root: INFO
+    com.shopeasy: DEBUG
+    org.apache.kafka: WARN

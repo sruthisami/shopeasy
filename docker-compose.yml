@@ -1,0 +1,152 @@
+# ShopEasy - ONE docker compose for the whole User module: frontend + backend + data + monitoring
+#
+#   docker compose up -d --build     -> everything: user-ui, api-gateway, user-service, MySQL, Redis, Kafka,
+#                                       Prometheus, Grafana, Jaeger. Open http://localhost:5173
+#   docker compose up -d mysql redis kafka prometheus grafana jaeger
+#                                    -> only the infrastructure, when you run the apps from STS / npm run dev
+#   docker compose --profile elk up -d   -> also Elasticsearch, Logstash, Kibana (needs ~1.5 GB extra RAM)
+#   docker compose down              -> stop and remove the containers (data stays in the volumes)
+name: shopeasy
+
+services:
+  # ---------------- Frontend ----------------
+  user-ui:
+    build: ./user-ui
+    ports: ["5173:80"]
+    environment:
+      API_GATEWAY_URL: http://api-gateway:8080        # nginx forwards /api to the gateway container
+    depends_on: [api-gateway]
+    restart: unless-stopped
+
+  # ---------------- Backend ----------------
+  api-gateway:
+    build: ./api-gateway
+    ports: ["8080:8080"]
+    environment:
+      USER_SERVICE_URL: http://user-service:8081
+      REDIS_HOST: redis
+      OTLP_TRACES_URL: http://jaeger:4318/v1/traces
+      LOG_FILE: /logs/api-gateway.log
+    volumes: [./api-gateway/logs:/logs]
+    depends_on: [user-service, redis]
+    restart: unless-stopped
+
+  user-service:
+    build: ./user-service
+    ports: ["8081:8081"]
+    environment:
+      DB_URL: jdbc:mysql://mysql:3306/users_db
+      REDIS_HOST: redis
+      KAFKA_SERVERS: kafka:9092
+      OTLP_TRACES_URL: http://jaeger:4318/v1/traces
+      LOG_FILE: /logs/user-service.log
+      JWT_SECRET: ${JWT_SECRET:-shopeasy-dev-secret-change-me-0123456789}
+      # DEV ONLY: first admin account, and printing codes in the log. Change/remove for any real environment.
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@shopeasy.local}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-Admin@12345}
+      LOG_DEV_CODES: "true"
+    volumes: [./user-service/logs:/logs]
+    depends_on:
+      mysql: { condition: service_healthy }
+      redis: { condition: service_started }
+      kafka: { condition: service_started }
+    restart: unless-stopped
+
+  # ---------------- Data ----------------
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_ROOT_PASSWORD: root
+      MYSQL_DATABASE: users_db
+    ports: ["3306:3306"]
+    volumes: [mysql-data:/var/lib/mysql]
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-proot"]
+      interval: 10s
+      retries: 10
+
+  redis:
+    image: redis:7.4
+    ports: ["6379:6379"]
+
+  # Kafka in KRaft mode (no Zookeeper). Two listeners:
+  #   kafka:9092     for containers on the Docker network
+  #   localhost:9094 for apps running in STS on your laptop
+  kafka:
+    image: apache/kafka:3.9.1
+    ports: ["9094:9094"]
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,EXTERNAL://:9094
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,EXTERNAL://localhost:9094
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_HEAP_OPTS: "-Xmx384m -Xms384m"
+
+  # ---------------- Monitoring ----------------
+  prometheus:
+    image: prom/prometheus:v3.1.0
+    ports: ["9090:9090"]
+    volumes: [./monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro]
+    extra_hosts: ["host.docker.internal:host-gateway"]
+
+  grafana:
+    image: grafana/grafana:11.4.0
+    ports: ["3000:3000"]
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    depends_on: [prometheus]
+
+  # Jaeger receives OpenTelemetry traces (OTLP on 4317/4318), UI on 16686
+  jaeger:
+    image: jaegertracing/jaeger:latest
+    ports: ["16686:16686", "4317:4317", "4318:4318"]
+
+  # ---------------- Logs: ELK (profile: elk) ----------------
+  elasticsearch:
+    profiles: [elk]
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.17.0
+    environment:
+      discovery.type: single-node
+      xpack.security.enabled: "false"
+      ES_JAVA_OPTS: "-Xms512m -Xmx512m"
+    ports: ["9200:9200"]
+    volumes: [es-data:/usr/share/elasticsearch/data]
+
+  # Reads the JSON (ECS) log files the services write and sends them to Elasticsearch
+  logstash:
+    profiles: [elk]
+    image: docker.elastic.co/logstash/logstash:8.17.0
+    environment:
+      LS_JAVA_OPTS: "-Xms256m -Xmx256m"
+      XPACK_MONITORING_ENABLED: "false"
+    volumes:
+      - ./monitoring/logstash/pipeline:/usr/share/logstash/pipeline:ro
+      - ./user-service/logs:/logs/user-service:ro
+      - ./api-gateway/logs:/logs/api-gateway:ro
+    depends_on: [elasticsearch]
+
+  kibana:
+    profiles: [elk]
+    image: docker.elastic.co/kibana/kibana:8.17.0
+    environment:
+      ELASTICSEARCH_HOSTS: http://elasticsearch:9200
+    ports: ["5601:5601"]
+    depends_on: [elasticsearch]
+
+volumes:
+  mysql-data:
+  es-data:

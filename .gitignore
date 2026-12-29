@@ -1,0 +1,27 @@
+# Build output and downloaded libraries (recreated by mvn / npm)
+target/
+node_modules/
+dist/
+
+# Logs written by the running services
+logs/
+*.log
+
+# Secrets and local settings - never commit
+.env
+*.env
+application-local.yml
+
+# IDE files (STS / Eclipse / IntelliJ / VS Code)
+.settings/
+.classpath
+.project
+.factorypath
+.sts4-cache/
+.idea/
+*.iml
+.vscode/
+
+# OS files
+.DS_Store
+Thumbs.db
