@@ -9,8 +9,8 @@ RUN mvn -q -DskipTests package
 # ---- Stage 2: small runtime image with only the JRE + JAR ----
 FROM eclipse-temurin:21-jre
 WORKDIR /app
-RUN useradd -r -u 1001 appuser && mkdir -p /logs && chown appuser /logs
+RUN groupadd -r -g 1001 appuser && useradd -r -u 1001 -g 1001 appuser && mkdir -p /logs && chown 1001:1001 /logs
 COPY --from=build /app/target/*.jar app.jar
-USER appuser
+USER 1001:1001
 EXPOSE 8081
 ENTRYPOINT ["java", "-XX:MaxRAMPercentage=75", "-jar", "app.jar"]
